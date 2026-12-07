@@ -140,3 +140,66 @@ captures, remembers an unsupported legacy check, and prevents executable APKs
 from being excluded by overlay-name substrings. The landscape pane scrolls and
 its result actions adapt to narrow widths. See the
 [post-run fix plan](plans/2026-10-27-post-run-fixes.md) for the acceptance tests.
+
+## One UI 9.5 update check
+
+On December 7, 2026 the handset reports One UI 9.5, Android 17, build
+`CP4A.261205.008.S948USQU6ZZKU`, baseband `S948USQU6CZKU`, kernel
+`6.12.69-android16-6`, security patch 2026-12-05, Knox 3.15 (API level 42) and
+SELinux enforcing. The bootloader stays locked and root is unavailable; Shizuku
+shell access remains the only privileged path. The earlier October observations
+above were made on build S948USQS4BZIG and must be re-checked on this build.
+
+Version 1.9.0 needs no build-specific command change: compile options are read
+from the live help output on every run. Because the Android build fingerprint
+changed, plans paused or interrupted before the update are not resumed; the next
+run builds a fresh plan.
+
+### Read-only phone check
+
+Paste this block into a Shizuku shell (`rish`) or an `adb shell` session. It only
+reads properties, help text and dumps; it changes no setting, app data or file.
+
+```sh
+pkg=com.zfkirke0109.galaxyoptidroid
+echo "== device"; getprop ro.product.model; getprop ro.build.display.id; getprop ro.build.version.security_patch
+getprop | grep -E 'ro\.build\.version\.(sdk|release)'
+echo "== ART"; getprop dalvik.vm.isa.arm64.variant; getprop dalvik.vm.isa.arm64.features
+cmd package help | grep -iE 'compile|PRIORITY|--full|speed|verify' | head -40
+echo "== dexopt format"; dumpsys package dexopt | head -40
+echo "== thermal"; dumpsys thermalservice | head -15
+echo "== OptiDroid"; dumpsys package "$pkg" | grep -E 'versionName|versionCode|targetSdk' | head
+echo "== exits"; dumpsys activity exit-info "$pkg" | head -40
+echo "== memory limiter"; am memory-limiter status 2>&1 | head -20
+```
+
+Expected on this build:
+
+1. Model `SM-S948U` and display ID `CP4A.261205.008.S948USQU6ZZKU`.
+2. ART variant `oryon`. The help lists `speed`, `speed-profile`, `verify`, `--full`
+   and `-p PRIORITY_BACKGROUND`. If an option disappears, OptiDroid falls back to
+   the basic command automatically; Full Compile mode still requires `--full`.
+3. The dexopt dump keeps per-package `[package]` blocks with lines such as
+   `arm64: [status=speed-profile] [reason=cmdline]`, which the parser reads.
+4. After installing 1.9.0, OptiDroid reports `targetSdk=37`.
+5. Exit history and memory-limiter status are informational. A recent OptiDroid
+   exit described as `MemoryLimiter` (or reason 17 on API 37.2) means Android's
+   per-app memory limit ended it; a resumed run now says so in the activity feed.
+
+### Acceptance checks for 1.9.0
+
+These combine the phone checks still open on PRs 8 and 9 with the 1.9.0 changes.
+
+1. Verify package, version 1.9.0 (10900) and signer, then install as an update.
+   Never uninstall or clear data to work around a signing mismatch.
+2. With battery at least 35%, analyze and optimize one ordinary app, then check
+   its per-container compiler filter and the exported totals.
+3. Stop Shizuku during a run: the run pauses. Restart Shizuku and press Start with
+   the same mode: it resumes from the pending package.
+4. Leave a run going with the screen off. If Android stops it, the dashboard shows
+   Paused with Android's reason instead of Canceled, and Start resumes it.
+5. Run one Performance-tab before/after comparison for a selected app.
+6. Check the dashboard and result panes in landscape at the phone's font scale.
+
+Android documents its own test switches for the dataSync time limit and the memory
+limiter. They change device settings, so they are not part of this read-only check.
