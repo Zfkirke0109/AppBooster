@@ -150,9 +150,6 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
 
-    // adb
-    implementation(libs.dadb)
-
     // Shizuku - for privileged shell access
     implementation(libs.shizuku.api)
     implementation(libs.shizuku.provider)

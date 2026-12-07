@@ -204,7 +204,7 @@ The installed Android package ID is `com.zfkirke0109.galaxyoptidroid`. The Kotli
 | **Navigation** | Navigation Compose |
 | **Background Work** | WorkManager with foreground service |
 | **Storage** | DataStore Preferences |
-| **Shell Access** | Shizuku API / Dadb (wireless ADB) |
+| **Shell Access** | Shizuku API |
 | **Testing** | JUnit 4, MockK, Turbine |
 | **Build System** | Gradle with Version Catalog |
 
@@ -377,7 +377,6 @@ limitations under the License.
 ## 🙏 Acknowledgments
 
 - **[Shizuku](https://github.com/RikkaApps/Shizuku)** — Privileged API access without root
-- **[Dadb](https://github.com/nicholasgasior/dadb)** — Pure Kotlin ADB client
 - **[Jetpack Compose](https://developer.android.com/jetpack/compose)** — Modern declarative UI
 - **[Material Design 3](https://m3.material.io/)** — Design system & components
 
