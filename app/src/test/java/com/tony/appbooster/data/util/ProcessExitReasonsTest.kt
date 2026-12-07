@@ -39,13 +39,22 @@ class ProcessExitReasonsTest {
         val exit = ProcessExitRecord(
             timestampMs = 1L,
             reason = ProcessExitReasons.REASON_OTHER,
-            description = "remove task"
+            // Recorded on a Galaxy S26 Ultra running One UI 9.5.
+            description = "Chimera #0"
         )
 
         assertFalse(ProcessExitReasons.isMemoryLimiter(exit))
         assertEquals(
-            "Android ended OptiDroid because of exit reason 13 (remove task).",
+            "Android ended OptiDroid because of a system kill (Chimera #0).",
             ProcessExitReasons.describe(exit)
+        )
+    }
+
+    @Test
+    fun `unmapped exit reasons keep their code`() {
+        assertEquals(
+            "Android ended OptiDroid because of exit reason 14.",
+            ProcessExitReasons.describe(ProcessExitRecord(1L, 14, null))
         )
     }
 

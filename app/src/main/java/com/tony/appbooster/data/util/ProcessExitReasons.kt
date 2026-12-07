@@ -45,6 +45,8 @@ object ProcessExitReasons {
             exit.reason == REASON_USER_REQUESTED || exit.reason == REASON_USER_STOPPED ->
                 "a stop requested from Android's app controls"
             exit.reason == REASON_PACKAGE_UPDATED -> "an app update"
+            // Samsung reports its own background kills here, for example "Chimera #0".
+            exit.reason == REASON_OTHER -> "a system kill"
             else -> "exit reason ${exit.reason}"
         }
         val detail = exit.description
