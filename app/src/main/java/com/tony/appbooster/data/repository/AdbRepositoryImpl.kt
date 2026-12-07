@@ -12,6 +12,7 @@ import com.tony.appbooster.data.util.CompilationInfoResolver
 import com.tony.appbooster.data.util.DexoptStatusParser
 import com.tony.appbooster.data.util.OptimizationLogger
 import com.tony.appbooster.data.util.PackageListQueryService
+import com.tony.appbooster.data.util.ProcessExitReasons
 import com.tony.appbooster.domain.client.AdbShellDataSource
 import com.tony.appbooster.domain.model.common.LogEntryType
 import com.tony.appbooster.domain.model.common.LogMessageKey
@@ -39,12 +40,17 @@ import com.tony.appbooster.domain.repository.AdbRepository
 import com.tony.appbooster.domain.repository.DeviceGuardRepository
 import com.tony.appbooster.domain.repository.OptimizationTelemetryRepository
 import com.tony.appbooster.domain.repository.SettingsRepository
+import com.tony.appbooster.domain.service.ProcessExitHistory
 import com.tony.appbooster.domain.service.StorageCapacityProvider
 import com.tony.appbooster.domain.service.TelemetryExporter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
@@ -75,6 +81,7 @@ class AdbRepositoryImpl @Inject constructor(
     private val telemetryRepository: OptimizationTelemetryRepository,
     private val storageCapacityProvider: StorageCapacityProvider,
     private val telemetryExporter: TelemetryExporter,
+    private val processExitHistory: ProcessExitHistory = ProcessExitHistory.Unavailable,
     private val operationCoordinator: com.tony.appbooster.domain.service.ShellOperationCoordinator = com.tony.appbooster.domain.service.ShellOperationCoordinator()
 ) : AdbRepository {
 
@@ -115,6 +122,11 @@ class AdbRepositoryImpl @Inject constructor(
 
     private val optimizationCancelRequested = AtomicBoolean(false)
     private val analysisCancelRequested = AtomicBoolean(false)
+
+    /** Run that Android (not the user) stopped; it stays paused so Start can resume it. */
+    @Volatile
+    private var androidStoppedRunId = 0L
+
     private val runtimeIdentity = RuntimeIdentity(
         androidBuild = Build.FINGERPRINT.orEmpty(),
         artModuleVersion = System.getProperty("java.vm.version")
@@ -198,6 +210,17 @@ class AdbRepositoryImpl @Inject constructor(
                 statusMessage = "Canceled by user"
             )
         }
+    }.fold(
+        onSuccess = { Resource.Success(Unit) },
+        onFailure = { Resource.Error(ResourceError.LogicError(it.message)) }
+    )
+
+    override suspend fun recordAndroidStop(reason: String): Resource<Unit> = runCatching {
+        val progress = _optimizationProgress.value
+        val pausedByAndroid = progress.runId > 0L &&
+            progress.runId == androidStoppedRunId &&
+            progress.result is OptimizationResult.Paused
+        if (pausedByAndroid) pauseAfterAndroidStop(reason)
     }.fold(
         onSuccess = { Resource.Success(Unit) },
         onFailure = { Resource.Error(ResourceError.LogicError(it.message)) }
@@ -304,6 +327,7 @@ class AdbRepositoryImpl @Inject constructor(
                 logger.addLog("Resuming optimization run ${plan.runId}.")
                 logger.addLogEntry(LogEntryType.INFO, "Resuming optimization",
                     detail = "${plan.processedCount} / ${plan.totalCount} apps")
+                plan.interruptedRunStartedAtMs?.let(::logInterruptedAttempt)
             }
 
             _optimizationProgress.value = OptimizationProgress(
@@ -363,6 +387,16 @@ class AdbRepositoryImpl @Inject constructor(
         }.fold(
             onSuccess = { Resource.Success(Unit) },
             onFailure = { throwable ->
+                if (throwable is CancellationException && !wasCancelled() &&
+                    !currentCoroutineContext().isActive
+                ) {
+                    // WorkManager stopped the worker for an Android reason (for
+                    // example the six-hour dataSync limit or a JobScheduler quota),
+                    // not the user's Stop. Pause so Start can resume the plan; the
+                    // coroutine is already canceled, so persist without cancellation.
+                    withContext(NonCancellable) { pauseAfterAndroidStop(reason = null) }
+                    throw throwable
+                }
                 if (throwable is CancellationException || wasCancelled()) {
                     // The Stop flow sets repository cancellation first, then
                     // cancels WorkManager. The synchronous shell command may
@@ -582,8 +616,54 @@ class AdbRepositoryImpl @Inject constructor(
     /** Resets cancellation flags, log entries, and per-run caches. */
     private fun resetForNewRun() {
         optimizationCancelRequested.set(false)
+        androidStoppedRunId = 0L
         logger.clearLogEntries()
         compilationResolver.resetCaches()
+    }
+
+    /**
+     * Pauses a run that Android stopped, keeping its pending steps for the next Start.
+     *
+     * The interrupted step stays RUNNING and later steps PENDING, exactly like the
+     * Shizuku-loss pause; resume resets interrupted steps before compiling again.
+     *
+     * @param reason Android's stop reason when known; null records a generic pause.
+     */
+    private suspend fun pauseAfterAndroidStop(reason: String?) {
+        val message = buildString {
+            append("Android stopped the background run")
+            if (reason != null) append(" ($reason)")
+            append(". Open OptiDroid and press Start with the same mode to resume.")
+        }
+        androidStoppedRunId = _optimizationProgress.value.runId
+        logger.addLog("Optimization paused: $message")
+        logger.addLogEntry(LogEntryType.CANCELLED, "Optimization paused", detail = message)
+        _optimizationProgress.value = _optimizationProgress.value.copy(
+            isRunning = false,
+            result = OptimizationResult.Paused(message),
+            currentAppPackage = "",
+            progress = _optimizationProgress.value.progress.coerceIn(0f, 1f)
+        )
+        finishTelemetryRun(status = OptimizationRunStatus.PAUSED, statusMessage = message)
+    }
+
+    /**
+     * A resumed run still marked RUNNING means OptiDroid's process ended mid-run,
+     * for example through Android 17's per-app memory limiter. Say why, when known.
+     */
+    private fun logInterruptedAttempt(runStartedAtMs: Long) {
+        val exit = runCatching { processExitHistory.latestExit() }.getOrNull()
+            ?.takeIf { it.timestampMs >= runStartedAtMs }
+        val detail = exit?.let(ProcessExitReasons::describe)
+            ?: "Android did not record why the previous attempt ended."
+        if (exit != null && ProcessExitReasons.isMemoryLimiter(exit)) {
+            Log.w(
+                OptimizationLogcatFormatter.TAG,
+                "Previous optimization attempt ended by Android's memory limiter: ${exit.description}"
+            )
+        }
+        logger.addLog("Previous attempt interrupted: $detail")
+        logger.addLogEntry(LogEntryType.INFO, "Previous attempt interrupted", detail = detail)
     }
 
     private suspend fun ensureDeviceGuardAllowsOptimization() {
@@ -869,7 +949,11 @@ class AdbRepositoryImpl @Inject constructor(
             osAdjustedCount = osAdjustedCount,
             skippedNotApplicableCount = skippedNotApplicableCount,
             verificationUnavailableCount = verificationUnavailableCount,
-            isResumed = true
+            isResumed = true,
+            // Pauses and stops are recorded; RUNNING here means the process ended.
+            interruptedRunStartedAtMs = existingTelemetry
+                ?.takeIf { it.status == OptimizationRunStatus.RUNNING }
+                ?.startedAtMs
         )
     }
 
@@ -1900,7 +1984,9 @@ class AdbRepositoryImpl @Inject constructor(
         val osAdjustedCount: Int,
         val skippedNotApplicableCount: Int,
         val verificationUnavailableCount: Int,
-        val isResumed: Boolean
+        val isResumed: Boolean,
+        /** Start time of a resumed run whose process ended without a recorded pause. */
+        val interruptedRunStartedAtMs: Long? = null
     )
 
     private data class PackageResolution(
