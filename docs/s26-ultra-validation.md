@@ -186,6 +186,35 @@ Expected on this build:
    exit described as `MemoryLimiter` (or reason 17 on API 37.2) means Android's
    per-app memory limit ended it; a resumed run now says so in the activity feed.
 
+### Observed on December 7, 2026
+
+The read-only check ran in a Shizuku shell (`rish`) after OptiDroid 1.9.0 was
+installed.
+
+- `SM-S948U`, display ID `CP4A.261205.008.S948USQU6ZZKU`, security patch
+  2026-12-05. `ro.build.version.sdk` is 37 and `ro.build.version.sdk_full` is
+  37.2 (Android 17 QPR2), so memory-limiter kills should report reason 17.
+- ART variant `oryon`, features `default`.
+- The `compile` help still offers everything OptiDroid sends: `-m` with
+  `speed`, `speed-profile` and `verify`; `-p` with `PRIORITY_BOOT`,
+  `PRIORITY_INTERACTIVE_FAST`, `PRIORITY_INTERACTIVE` and `PRIORITY_BACKGROUND`;
+  `-f`; and `--full` ("Dexopt all above. (Recommended)"). The filtered help
+  shows no `-v` line; OptiDroid detects verbose support from the full help on
+  each run and omits `-v` when it is absent.
+- The dexopt dump keeps per-package blocks such as
+  `arm64: [status=speed-profile] [reason=bg-dexopt] [primary-abi]`.
+- OptiDroid reports `versionName=1.9.0`, `versionCode=10900`, `targetSdk=37`.
+- Thermal status 0 (AP 38.5 C, battery 24.8 C).
+- The memory limiter is on (`limits=true killing=true`), with
+  `visible: mem=8192MB swap=4096MB anonSwap=12288MB` and
+  `not-visible: mem=4096MB swap=4096MB anonSwap=8192MB`. OptiDroid's recent
+  exits used 71 to 90 MB RSS.
+- OptiDroid's six recorded exits (December 4 to 7, before 1.9.0) all happened
+  while it was cached in the background (importance 400): four `LOW_MEMORY`
+  (reason 3) and two reason 13 with Samsung descriptions `Chimera #0` and
+  `AL_Kill : over 1 slots`. None came from the memory limiter. Two low-memory
+  exits also carry a non-user-perceptible ANR record with a 10-second timeout.
+
 ### Acceptance checks for 1.9.0
 
 These combine the phone checks still open on PRs 8 and 9 with the 1.9.0 changes.
