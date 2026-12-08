@@ -199,8 +199,8 @@ installed.
   `speed`, `speed-profile` and `verify`; `-p` with `PRIORITY_BOOT`,
   `PRIORITY_INTERACTIVE_FAST`, `PRIORITY_INTERACTIVE` and `PRIORITY_BACKGROUND`;
   `-f`; and `--full` ("Dexopt all above. (Recommended)"). The filtered help
-  shows no `-v` line; OptiDroid detects verbose support from the full help on
-  each run and omits `-v` when it is absent.
+  hides the `-v` line, but the run below verified every package from the
+  compile command's verbose output, so `-v` is still supported.
 - The dexopt dump keeps per-package blocks such as
   `arm64: [status=speed-profile] [reason=bg-dexopt] [primary-abi]`.
 - OptiDroid reports `versionName=1.9.0`, `versionCode=10900`, `targetSdk=37`.
@@ -214,6 +214,18 @@ installed.
   (reason 3) and two reason 13 with Samsung descriptions `Chimera #0` and
   `AL_Kill : over 1 slots`. None came from the memory limiter. Two low-memory
   exits also carry a non-user-perceptible ANR record with a 10-second timeout.
+
+A full `speed` run with 1.9.0 then completed on the phone (run
+`1796682415451`, 14:27 to 15:15 PST):
+
+- 655 packages targeted and 570 compiled. 553 were verified at `speed` and
+  none failed. 65 were already at `speed` and 20 have no code to compile.
+- ART kept 17 packages at another filter, for example
+  `com.google.android.youtube` at `verify`. OptiDroid reports these as
+  OS-adjusted, so the run ended `COMPLETED_WITH_ISSUES`.
+- Every compiled package was verified with `source=compile-verbose-output` and
+  shell exit code 0. The slowest was `com.facebook.katana` at 55 seconds.
+- The worker logged no Android stop during the 48-minute run.
 
 ### Acceptance checks for 1.9.0
 
