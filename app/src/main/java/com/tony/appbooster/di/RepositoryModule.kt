@@ -6,10 +6,12 @@ import com.tony.appbooster.data.repository.SettingsDataStoreRepository
 import com.tony.appbooster.data.telemetry.AndroidStorageCapacityProvider
 import com.tony.appbooster.data.telemetry.MediaStoreTelemetryExporter
 import com.tony.appbooster.data.telemetry.OptimizationTelemetryRepositoryImpl
+import com.tony.appbooster.data.util.AndroidProcessExitHistory
 import com.tony.appbooster.domain.repository.AppInfoRepository
 import com.tony.appbooster.domain.repository.DeviceGuardRepository
 import com.tony.appbooster.domain.repository.SettingsRepository
 import com.tony.appbooster.domain.repository.OptimizationTelemetryRepository
+import com.tony.appbooster.domain.service.ProcessExitHistory
 import com.tony.appbooster.domain.service.StorageCapacityProvider
 import com.tony.appbooster.domain.service.TelemetryExporter
 import dagger.Binds
@@ -76,6 +78,12 @@ abstract class RepositoryModule {
     abstract fun bindStorageCapacityProvider(
         impl: AndroidStorageCapacityProvider
     ): StorageCapacityProvider
+
+    @Binds
+    @Singleton
+    abstract fun bindProcessExitHistory(
+        impl: AndroidProcessExitHistory
+    ): ProcessExitHistory
 
     @Binds
     @Singleton

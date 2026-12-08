@@ -24,6 +24,8 @@ import com.tony.appbooster.domain.model.telemetry.OptimizationRunTelemetry
 import com.tony.appbooster.domain.repository.DeviceGuardRepository
 import com.tony.appbooster.domain.repository.SettingsRepository
 import com.tony.appbooster.domain.repository.OptimizationTelemetryRepository
+import com.tony.appbooster.domain.service.ProcessExitHistory
+import com.tony.appbooster.domain.service.ProcessExitRecord
 import com.tony.appbooster.domain.service.StorageCapacityProvider
 import com.tony.appbooster.domain.service.TelemetryExporter
 import com.tony.appbooster.domain.model.telemetry.StorageSnapshot
@@ -34,6 +36,9 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -76,19 +81,24 @@ class AdbRepositoryImplTest {
             deviceGuardRepository.getDeviceGuardSnapshot()
         } returns Resource.Success(allowedDeviceGuardSnapshot())
         coEvery { settingsRepository.getHeavyAppPackages() } returns Resource.Success(emptySet())
-        repository = AdbRepositoryImpl(
-            shellDataSource = shellDataSource,
-            logger = logger,
-            packageQuery = packageQuery,
-            compilationResolver = compilationResolver,
-            optimizationStepDao = optimizationStepDao,
-            deviceGuardRepository = deviceGuardRepository,
-            settingsRepository = settingsRepository,
-            telemetryRepository = telemetryRepository,
-            storageCapacityProvider = storageCapacityProvider,
-            telemetryExporter = telemetryExporter
-        )
+        repository = createRepository()
     }
+
+    private fun createRepository(
+        processExitHistory: ProcessExitHistory = ProcessExitHistory.Unavailable
+    ) = AdbRepositoryImpl(
+        shellDataSource = shellDataSource,
+        logger = logger,
+        packageQuery = packageQuery,
+        compilationResolver = compilationResolver,
+        optimizationStepDao = optimizationStepDao,
+        deviceGuardRepository = deviceGuardRepository,
+        settingsRepository = settingsRepository,
+        telemetryRepository = telemetryRepository,
+        storageCapacityProvider = storageCapacityProvider,
+        telemetryExporter = telemetryExporter,
+        processExitHistory = processExitHistory
+    )
 
     @Test
     fun `analysis initializer failure exposes cause and resets scan state`() = runTest {
@@ -1030,6 +1040,142 @@ class AdbRepositoryImplTest {
     }
 
     @Test
+    fun `Android stopping the worker mid-compile pauses the run for resume instead of canceling`() = runTest {
+        stubWorkerStopDuringCompile("com.example.androidstop")
+
+        val run = launch {
+            repository.executeOptimizationCommand(
+                mode = AppOptimizationType.SPEED_PROFILE,
+                forceOptimize = true
+            )
+        }
+        run.join()
+
+        assertTrue(run.isCancelled)
+        val progress = repository.optimizationProgress.value
+        assertTrue(progress.result is OptimizationResult.Paused)
+        val reason = (progress.result as OptimizationResult.Paused).reason
+        assertEquals(
+            "Android stopped the background run. " +
+                "Open OptiDroid and press Start with the same mode to resume.",
+            reason
+        )
+        assertFalse(progress.isRunning)
+        assertEquals(0, progress.failedOrRefusedCount)
+        coVerify(exactly = 0) { optimizationStepDao.markRunCanceled(any(), any()) }
+        coVerify(exactly = 0) { optimizationStepDao.markFailed(any(), any(), any(), any(), any()) }
+        coVerify(exactly = 1) {
+            telemetryRepository.finishRun(any(), OptimizationRunStatus.PAUSED, reason, any(), any())
+        }
+        coVerify(exactly = 0) {
+            telemetryRepository.finishRun(any(), OptimizationRunStatus.CANCELED, any(), any(), any())
+        }
+    }
+
+    @Test
+    fun `Android stop reason from the worker is added to the paused run`() = runTest {
+        stubWorkerStopDuringCompile("com.example.androidstopreason")
+        launch {
+            repository.executeOptimizationCommand(
+                mode = AppOptimizationType.SPEED_PROFILE,
+                forceOptimize = true
+            )
+        }.join()
+
+        val result = repository.recordAndroidStop(
+            "Android's 6-hour daily limit for background data work was reached"
+        )
+
+        assertTrue(result is Resource.Success)
+        val progress = repository.optimizationProgress.value
+        assertTrue(progress.result is OptimizationResult.Paused)
+        val reason = (progress.result as OptimizationResult.Paused).reason
+        assertEquals(
+            "Android stopped the background run " +
+                "(Android's 6-hour daily limit for background data work was reached). " +
+                "Open OptiDroid and press Start with the same mode to resume.",
+            reason
+        )
+        coVerify(exactly = 1) {
+            telemetryRepository.finishRun(any(), OptimizationRunStatus.PAUSED, reason, any(), any())
+        }
+    }
+
+    @Test
+    fun `Android stop reason is ignored when no run was paused by Android`() = runTest {
+        val result = repository.recordAndroidStop("Android's background work quota was used up")
+
+        assertTrue(result is Resource.Success)
+        assertTrue(repository.optimizationProgress.value.result is OptimizationResult.None)
+        coVerify(exactly = 0) { telemetryRepository.finishRun(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `user Stop before the worker is canceled still cancels instead of pausing`() = runTest {
+        stubWorkerStopDuringCompile("com.example.userstop", userStopFirst = true)
+
+        launch {
+            repository.executeOptimizationCommand(
+                mode = AppOptimizationType.SPEED_PROFILE,
+                forceOptimize = true
+            )
+        }.join()
+
+        assertTrue(repository.optimizationProgress.value.result is OptimizationResult.Canceled)
+        coVerify(exactly = 0) {
+            telemetryRepository.finishRun(any(), OptimizationRunStatus.PAUSED, any(), any(), any())
+        }
+    }
+
+    @Test
+    fun `resuming a run left RUNNING reports Android's memory limiter as the interruption`() = runTest {
+        repository = createRepository(
+            processExitHistory = object : ProcessExitHistory {
+                override fun latestExit() = ProcessExitRecord(
+                    timestampMs = 2_000L,
+                    // Android 17.0/17.1 report memory-limiter kills as REASON_OTHER.
+                    reason = 13,
+                    description = "MemoryLimiter:AnonSwap"
+                )
+            }
+        )
+        useKnownResumeRuntime()
+        val runId = 95L
+        stubSinglePendingResume(runId, runTelemetry(runId, startedAtMs = 1_000L))
+
+        val result = repository.executeOptimizationCommand(
+            mode = AppOptimizationType.SPEED_PROFILE,
+            forceOptimize = true
+        )
+
+        assertTrue(result is Resource.Success)
+        val interruption = repository.logEntries.value
+            .single { it.message == "Previous attempt interrupted" }
+        assertEquals(
+            "Android ended OptiDroid because of Android's per-app memory limit (MemoryLimiter:AnonSwap).",
+            interruption.detail
+        )
+    }
+
+    @Test
+    fun `resuming a paused run does not report an interruption`() = runTest {
+        useKnownResumeRuntime()
+        val runId = 96L
+        stubSinglePendingResume(
+            runId,
+            runTelemetry(runId, startedAtMs = 1_000L).copy(status = OptimizationRunStatus.PAUSED)
+        )
+
+        val result = repository.executeOptimizationCommand(
+            mode = AppOptimizationType.SPEED_PROFILE,
+            forceOptimize = true
+        )
+
+        assertTrue(result is Resource.Success)
+        assertTrue(repository.logEntries.value.none { it.message == "Previous attempt interrupted" })
+    }
+
+    @Test
     fun `given worker cancellation interrupts scan then analysis stops without a failure log`() = runTest {
         val firstPackage = "com.example.first"
 
@@ -1049,6 +1195,81 @@ class AdbRepositoryImplTest {
         // A user-visible ERROR entry would misreport the cancellation as a failure.
         assertFalse(repository.logEntries.value.any { it.type == LogEntryType.ERROR })
     }
+
+    /**
+     * Stubs a one-package batch whose compile command is interrupted by WorkManager
+     * stopping the worker, which cancels the coroutine running the batch.
+     */
+    private fun stubWorkerStopDuringCompile(packageName: String, userStopFirst: Boolean = false) {
+        val step = optimizationStep(id = 71L, runId = 910L, stepIndex = 0, packageName = packageName)
+        val command = ShellCommandSpec.PackageCompile(
+            packageName = packageName,
+            mode = "speed-profile",
+            force = true
+        )
+        coEvery { packageQuery.queryInstalledPackages() } returns listOf(packageName)
+        coEvery { optimizationStepDao.findLatestResumableRunId("SPEED_PROFILE", true) } returns null
+        coJustRun { optimizationStepDao.insertAll(any()) }
+        coEvery { optimizationStepDao.getStepsForRun(any()) } returns listOf(step)
+        coJustRun { optimizationStepDao.markRunning(step.id, "verify", any()) }
+        coEvery {
+            compilationResolver.queryPackageCompilationInfo(packageName, "speed-profile")
+        } returns compilationInfo(packageName, compilerFilter = "verify")
+        coEvery { telemetryRepository.getRun(any()) } answers { runTelemetry(firstArg()) }
+        coEvery { shellDataSource.executeCommandDetailed(command) } coAnswers {
+            if (userStopFirst) repository.cancelOptimization()
+            currentCoroutineContext().cancel()
+            throw CancellationException("Work stopped")
+        }
+    }
+
+    /** Stubs a resumable run with one pending package that then compiles successfully. */
+    private fun stubSinglePendingResume(runId: Long, telemetry: OptimizationRunTelemetry?) {
+        val pendingPackage = "com.example.resumed"
+        val pendingStep = optimizationStep(
+            id = 31L,
+            runId = runId,
+            stepIndex = 0,
+            packageName = pendingPackage
+        ).withResumeIdentity()
+        val pendingCommand = ShellCommandSpec.PackageCompile(
+            packageName = pendingPackage,
+            mode = "speed-profile",
+            force = true
+        )
+        coEvery { optimizationStepDao.findLatestResumableRunId("SPEED_PROFILE", true) } returns runId
+        coEvery { optimizationStepDao.getStepsForRun(runId) } returns listOf(pendingStep)
+        coEvery { optimizationStepDao.prepareResumedRun(runId, any()) } returns listOf(pendingStep)
+        coEvery { telemetryRepository.getRun(runId) } returns telemetry
+        coJustRun { optimizationStepDao.markRunning(pendingStep.id, "verify", any()) }
+        coEvery {
+            compilationResolver.queryPackageCompilationInfo(pendingPackage, "speed-profile")
+        } returnsMany listOf(
+            compilationInfo(pendingPackage, compilerFilter = "verify"),
+            compilationInfo(pendingPackage, compilerFilter = "speed-profile", needsOptimization = false)
+        )
+        coEvery { shellDataSource.executeCommandDetailed(pendingCommand) } returns
+            Result.success(ShellCommandResult(exitCode = 0, stdout = "Success", stderr = ""))
+        stubPackageDump(pendingPackage, "speed-profile")
+    }
+
+    private fun runTelemetry(runId: Long, startedAtMs: Long = 1L) = OptimizationRunTelemetry(
+        runId = runId,
+        modeKey = "SPEED_PROFILE",
+        requestedCompilerFilter = "speed-profile",
+        fullDexoptScope = false,
+        forceOptimize = true,
+        status = OptimizationRunStatus.RUNNING,
+        startedAtMs = startedAtMs,
+        storageBefore = allowedStorageSnapshot(),
+        appVersionName = "test",
+        appVersionCode = 1L,
+        deviceManufacturer = "samsung",
+        deviceModel = "SM-S948U",
+        sdkInt = 37,
+        buildFingerprint = "resume-build",
+        artModuleVersion = "resume-art"
+    )
 
     private fun useKnownResumeRuntime() {
         val field = AdbRepositoryImpl::class.java.getDeclaredField("runtimeIdentity")

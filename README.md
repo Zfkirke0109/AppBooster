@@ -24,7 +24,7 @@
   <img src="https://img.shields.io/badge/Kotlin-2.3-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin"/>
   <img src="https://img.shields.io/badge/Jetpack_Compose-Material_3-4285F4?logo=jetpackcompose&logoColor=white" alt="Compose"/>
   <img src="https://img.shields.io/badge/Min_SDK-26-brightgreen" alt="Min SDK"/>
-  <img src="https://img.shields.io/badge/Target_SDK-36-blue" alt="Target SDK"/>
+  <img src="https://img.shields.io/badge/Target_SDK-37-blue" alt="Target SDK"/>
   <img src="https://img.shields.io/badge/Architecture-MVVM_+_Clean-orange" alt="Architecture"/>
   <img src="https://img.shields.io/badge/License-Apache_2.0-green" alt="License"/>
 </p>
@@ -204,7 +204,7 @@ The installed Android package ID is `com.zfkirke0109.galaxyoptidroid`. The Kotli
 | **Navigation** | Navigation Compose |
 | **Background Work** | WorkManager with foreground service |
 | **Storage** | DataStore Preferences |
-| **Shell Access** | Shizuku API / Dadb (wireless ADB) |
+| **Shell Access** | Shizuku API |
 | **Testing** | JUnit 4, MockK, Turbine |
 | **Build System** | Gradle with Version Catalog |
 
@@ -223,6 +223,13 @@ command path. See [S26 validation](docs/s26-ultra-validation.md) and
 Version 1.8.1 also rechecks the battery and thermal guard before each package
 compile. A batch pauses before starting the next compile if battery falls below
 35% or Android reports severe thermal status, retaining completed results.
+
+Version 1.9.0 targets Android 17 (API 37) for One UI 9.5. When Android stops a
+running batch, for example at the six-hour daily limit for background data work,
+the run pauses with Android's reason instead of showing Canceled; Start with the
+same mode resumes it. A resumed run also reports when Android's per-app memory
+limit ended the previous attempt. See the One UI 9.5 section of
+[S26 validation](docs/s26-ultra-validation.md#one-ui-95-update-check).
 
 ### Prerequisites
 
@@ -377,7 +384,6 @@ limitations under the License.
 ## 🙏 Acknowledgments
 
 - **[Shizuku](https://github.com/RikkaApps/Shizuku)** — Privileged API access without root
-- **[Dadb](https://github.com/nicholasgasior/dadb)** — Pure Kotlin ADB client
 - **[Jetpack Compose](https://developer.android.com/jetpack/compose)** — Modern declarative UI
 - **[Material Design 3](https://m3.material.io/)** — Design system & components
 

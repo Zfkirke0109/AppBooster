@@ -81,6 +81,18 @@ interface AdbRepository {
     suspend fun cancelOptimization(): Resource<Unit>
 
     /**
+     * Records why Android (not the user) stopped background optimization work.
+     *
+     * A run that Android stops is paused rather than canceled, so pressing Start
+     * with the same mode resumes it. This adds Android's reason to that paused
+     * run's message. It does nothing when no run was paused by an Android stop.
+     *
+     * @param reason User-facing description of Android's stop reason.
+     * @return [Resource.Success] when handled, or [Resource.Error] when it failed.
+     */
+    suspend fun recordAndroidStop(reason: String): Resource<Unit>
+
+    /**
      * Executes the full optimization pipeline for all installed packages
      * using the specified optimization strategy.
      *

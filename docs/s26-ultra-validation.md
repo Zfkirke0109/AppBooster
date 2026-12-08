@@ -140,3 +140,107 @@ captures, remembers an unsupported legacy check, and prevents executable APKs
 from being excluded by overlay-name substrings. The landscape pane scrolls and
 its result actions adapt to narrow widths. See the
 [post-run fix plan](plans/2026-10-27-post-run-fixes.md) for the acceptance tests.
+
+## One UI 9.5 update check
+
+On December 7, 2026 the handset reports One UI 9.5, Android 17, build
+`CP4A.261205.008.S948USQU6ZZKU`, baseband `S948USQU6CZKU`, kernel
+`6.12.69-android16-6`, security patch 2026-12-05, Knox 3.15 (API level 42) and
+SELinux enforcing. The bootloader stays locked and root is unavailable; Shizuku
+shell access remains the only privileged path. The earlier October observations
+above were made on build S948USQS4BZIG and must be re-checked on this build.
+
+Version 1.9.0 needs no build-specific command change: compile options are read
+from the live help output on every run. Because the Android build fingerprint
+changed, plans paused or interrupted before the update are not resumed; the next
+run builds a fresh plan.
+
+### Read-only phone check
+
+Paste this block into a Shizuku shell (`rish`) or an `adb shell` session. It only
+reads properties, help text and dumps; it changes no setting, app data or file.
+
+```sh
+pkg=com.zfkirke0109.galaxyoptidroid
+echo "== device"; getprop ro.product.model; getprop ro.build.display.id; getprop ro.build.version.security_patch
+getprop | grep -E 'ro\.build\.version\.(sdk|release)'
+echo "== ART"; getprop dalvik.vm.isa.arm64.variant; getprop dalvik.vm.isa.arm64.features
+cmd package help | grep -iE 'compile|PRIORITY|--full|speed|verify' | head -40
+echo "== dexopt format"; dumpsys package dexopt | head -40
+echo "== thermal"; dumpsys thermalservice | head -15
+echo "== OptiDroid"; dumpsys package "$pkg" | grep -E 'versionName|versionCode|targetSdk' | head
+echo "== exits"; dumpsys activity exit-info "$pkg" | head -40
+echo "== memory limiter"; am memory-limiter status 2>&1 | head -20
+```
+
+Expected on this build:
+
+1. Model `SM-S948U` and display ID `CP4A.261205.008.S948USQU6ZZKU`.
+2. ART variant `oryon`. The help lists `speed`, `speed-profile`, `verify`, `--full`
+   and `-p PRIORITY_BACKGROUND`. If an option disappears, OptiDroid falls back to
+   the basic command automatically; Full Compile mode still requires `--full`.
+3. The dexopt dump keeps per-package `[package]` blocks with lines such as
+   `arm64: [status=speed-profile] [reason=cmdline]`, which the parser reads.
+4. After installing 1.9.0, OptiDroid reports `targetSdk=37`.
+5. Exit history and memory-limiter status are informational. A recent OptiDroid
+   exit described as `MemoryLimiter` (or reason 17 on API 37.2) means Android's
+   per-app memory limit ended it; a resumed run now says so in the activity feed.
+
+### Observed on December 7, 2026
+
+The read-only check ran in a Shizuku shell (`rish`) after OptiDroid 1.9.0 was
+installed.
+
+- `SM-S948U`, display ID `CP4A.261205.008.S948USQU6ZZKU`, security patch
+  2026-12-05. `ro.build.version.sdk` is 37 and `ro.build.version.sdk_full` is
+  37.2 (Android 17 QPR2), so memory-limiter kills should report reason 17.
+- ART variant `oryon`, features `default`.
+- The `compile` help still offers everything OptiDroid sends: `-m` with
+  `speed`, `speed-profile` and `verify`; `-p` with `PRIORITY_BOOT`,
+  `PRIORITY_INTERACTIVE_FAST`, `PRIORITY_INTERACTIVE` and `PRIORITY_BACKGROUND`;
+  `-f`; and `--full` ("Dexopt all above. (Recommended)"). The filtered help
+  hides the `-v` line, but the run below verified every package from the
+  compile command's verbose output, so `-v` is still supported.
+- The dexopt dump keeps per-package blocks such as
+  `arm64: [status=speed-profile] [reason=bg-dexopt] [primary-abi]`.
+- OptiDroid reports `versionName=1.9.0`, `versionCode=10900`, `targetSdk=37`.
+- Thermal status 0 (AP 38.5 C, battery 24.8 C).
+- The memory limiter is on (`limits=true killing=true`), with
+  `visible: mem=8192MB swap=4096MB anonSwap=12288MB` and
+  `not-visible: mem=4096MB swap=4096MB anonSwap=8192MB`. OptiDroid's recent
+  exits used 71 to 90 MB RSS.
+- OptiDroid's six recorded exits (December 4 to 7, before 1.9.0) all happened
+  while it was cached in the background (importance 400): four `LOW_MEMORY`
+  (reason 3) and two reason 13 with Samsung descriptions `Chimera #0` and
+  `AL_Kill : over 1 slots`. None came from the memory limiter. Two low-memory
+  exits also carry a non-user-perceptible ANR record with a 10-second timeout.
+
+A full `speed` run with 1.9.0 then completed on the phone (run
+`1796682415451`, 14:27 to 15:15 PST):
+
+- 655 packages targeted and 570 compiled. 553 were verified at `speed` and
+  none failed. 65 were already at `speed` and 20 have no code to compile.
+- ART kept 17 packages at another filter, for example
+  `com.google.android.youtube` at `verify`. OptiDroid reports these as
+  OS-adjusted, so the run ended `COMPLETED_WITH_ISSUES`.
+- Every compiled package was verified with `source=compile-verbose-output` and
+  shell exit code 0. The slowest was `com.facebook.katana` at 55 seconds.
+- The worker logged no Android stop during the 48-minute run.
+
+### Acceptance checks for 1.9.0
+
+These combine the phone checks still open on PRs 8 and 9 with the 1.9.0 changes.
+
+1. Verify package, version 1.9.0 (10900) and signer, then install as an update.
+   Never uninstall or clear data to work around a signing mismatch.
+2. With battery at least 35%, analyze and optimize one ordinary app, then check
+   its per-container compiler filter and the exported totals.
+3. Stop Shizuku during a run: the run pauses. Restart Shizuku and press Start with
+   the same mode: it resumes from the pending package.
+4. Leave a run going with the screen off. If Android stops it, the dashboard shows
+   Paused with Android's reason instead of Canceled, and Start resumes it.
+5. Run one Performance-tab before/after comparison for a selected app.
+6. Check the dashboard and result panes in landscape at the phone's font scale.
+
+Android documents its own test switches for the dataSync time limit and the memory
+limiter. They change device settings, so they are not part of this read-only check.

@@ -32,13 +32,13 @@ android {
     defaultConfig {
         applicationId = "com.zfkirke0109.galaxyoptidroid"
         minSdk = 26
-        targetSdk = 36
+        targetSdk = 37
 
         // ── Versioning (single source of truth) ──
         // Bump these three values for each release; versionCode is derived automatically.
         val major = 1
-        val minor = 8
-        val patch = 3
+        val minor = 9
+        val patch = 0
         versionCode = major * 10000 + minor * 100 + patch   // e.g. 1.2.3 → 10203
         versionName = "$major.$minor.$patch"
 
@@ -149,9 +149,6 @@ dependencies {
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
-
-    // adb
-    implementation(libs.dadb)
 
     // Shizuku - for privileged shell access
     implementation(libs.shizuku.api)

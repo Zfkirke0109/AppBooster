@@ -15,6 +15,11 @@ package com.tony.appbooster.domain.model.settings
  * so the real full-compile command on that build is
  * `cmd package compile -m speed -f --full <package>`. `everything` remains known to
  * parsers/validators only as historical/diagnostic handling for other Android builds.
+ *
+ * On One UI 9 / Android 17 (Galaxy S26 Ultra, SM-S948U) the live help also advertises
+ * `-p PRIORITY_BACKGROUND`, which is added only when detected at runtime. Options are
+ * always read from the device's help output, so a One UI update such as One UI 9.5
+ * needs a fresh help check rather than a code change (docs/s26-ultra-validation.md).
  */
 enum class AppOptimizationType(
     val value: String,

@@ -1,6 +1,7 @@
 package com.tony.appbooster.presentation.worker
 
 import android.content.Context
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.hilt.work.HiltWorker
@@ -91,8 +92,18 @@ class OptimizationWorker @AssistedInject constructor(
                 is Resource.Error -> Result.failure()
             }
         } catch (cancellation: CancellationException) {
-            // WorkManager cancellation (e.g., notification stop) lands here.
-            withContext(NonCancellable) { repository.cancelOptimization() }
+            withContext(NonCancellable) {
+                val androidStop = androidStopReason()
+                if (androidStop == null) {
+                    // User/app cancellation (notification or in-app Stop) lands here.
+                    repository.cancelOptimization()
+                } else {
+                    // Android stopped the work; the repository keeps the run paused
+                    // so Start resumes it. Record why for the user and for Logcat.
+                    Log.w(WORKER_LOG_TAG, "Optimization work stopped by Android: $androidStop")
+                    repository.recordAndroidStop(androidStop)
+                }
+            }
             throw cancellation
         } finally {
             notificationJob.cancel()
@@ -103,12 +114,24 @@ class OptimizationWorker @AssistedInject constructor(
         return AppOptimizationType.fromStoredValue(value)
     }
 
+    /**
+     * Android's reason for stopping this worker, or null for app/user cancellation.
+     * Stop reasons are available from Android 12; older versions keep cancel semantics.
+     */
+    private fun androidStopReason(): String? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            WorkStopReasons.describeAndroidStop(stopReason)
+        } else {
+            null
+        }
+
     companion object {
         const val KEY_OPTIMIZATION_MODE = "optimization_mode"
         const val KEY_FORCE_OPTIMIZE = "force_optimize"
         // Keep progress updates at ~1/s to stay below Android enqueue shedding thresholds.
         private const val NOTIFICATION_UPDATE_INTERVAL_MILLIS = 1000L
         private const val NOTIFICATION_LOG_TAG = "OptiDroidWorkerNotify"
+        private const val WORKER_LOG_TAG = "OptiDroidWorker"
 
         /**
          * Enqueues a unique optimization worker.
